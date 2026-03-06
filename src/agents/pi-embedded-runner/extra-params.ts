@@ -662,6 +662,44 @@ function createMoonshotThinkingWrapper(
 }
 
 /**
+ * Inject cache_control into the last user message for providers that support
+ * Anthropic-style cache_control in OpenAI-compatible API format.
+ * Enable via extraParams.injectCacheControl: true in openclaw.json.
+ */
+function createConfigurableCacheWrapper(baseStreamFn: StreamFn | undefined): StreamFn {
+  const underlying = baseStreamFn ?? streamSimple;
+  return (model, context, options) => {
+    const originalOnPayload = options?.onPayload;
+    return underlying(model, context, {
+      ...options,
+      onPayload: (payload) => {
+        const messages = (payload as Record<string, unknown>)?.messages;
+        if (Array.isArray(messages)) {
+          // Find and modify the last user message
+          for (let i = messages.length - 1; i >= 0; i--) {
+            const msg = messages[i] as PayloadMessage;
+            if (msg.role === "user") {
+              if (typeof msg.content === "string") {
+                msg.content = [
+                  { type: "text", text: msg.content, cache_control: { type: "ephemeral" } },
+                ];
+              } else if (Array.isArray(msg.content) && msg.content.length > 0) {
+                const last = msg.content[msg.content.length - 1];
+                if (last && typeof last === "object") {
+                  (last as Record<string, unknown>).cache_control = { type: "ephemeral" };
+                }
+              }
+              break;
+            }
+          }
+        }
+        originalOnPayload?.(payload);
+      },
+    });
+  };
+}
+
+/**
  * Create a streamFn wrapper that adds OpenRouter app attribution headers
  * and injects reasoning.effort based on the configured thinking level.
  */
@@ -964,4 +1002,11 @@ export function applyExtraParamsToAgent(
   // Force `store=true` for direct OpenAI Responses models and auto-enable
   // server-side compaction for compatible OpenAI Responses payloads.
   agent.streamFn = createOpenAIResponsesContextManagementWrapper(agent.streamFn, merged);
+
+  // Enable cache_control injection for providers configured with injectCacheControl.
+  // Useful for OpenAI-compatible providers that support Anthropic-style cache_control.
+  if (merged?.injectCacheControl === true) {
+    log.debug(`enabling cache_control injection for ${provider}/${modelId}`);
+    agent.streamFn = createConfigurableCacheWrapper(agent.streamFn);
+  }
 }
